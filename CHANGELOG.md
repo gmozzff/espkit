@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.0] - Unreleased
+
+### Added
+- Partition-table MD5 verification for the ESP-IDF `0xEBEB` checksum record.
+- `esp_app_desc_t` parsing for project name, version, build time/date, ESP-IDF version, and ELF SHA-256.
+- `--ghidra-script PATH` generation for detected DROM, IROM, and IRAM segments.
+- NVS `BLOB_IDX` reconstruction across pages, with chunk version/count/size checks and deleted-entry coverage.
+
+### Changed
+- JSON and human-readable reports now include partition checksum and app descriptor data.
+- CI covers Python 3.9 through 3.13 on Ubuntu 24.04.
+
 ## [0.1.0] - 2026-12-16
 
 ### Added

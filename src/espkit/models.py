@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Optional
 
 
 @dataclass(frozen=True)
@@ -51,6 +51,30 @@ class SegmentInfo:
 
 
 @dataclass(frozen=True)
+class ESPAppDescription:
+    magic: int
+    secure_version: int
+    version: str
+    project_name: str
+    compile_time: str
+    compile_date: str
+    idf_version: str
+    elf_sha256: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "magic": hex(self.magic),
+            "secure_version": self.secure_version,
+            "version": self.version,
+            "project_name": self.project_name,
+            "compile_time": self.compile_time,
+            "compile_date": self.compile_date,
+            "idf_version": self.idf_version,
+            "elf_sha256": self.elf_sha256,
+        }
+
+
+@dataclass(frozen=True)
 class ESPImageInfo:
     base_offset: int
     chip_id: int
@@ -60,7 +84,8 @@ class ESPImageInfo:
     segment_count: int
     spi_mode: int
     segments: list[SegmentInfo] = field(default_factory=list)
-    idf_version_hint: str | None = None
+    idf_version_hint: Optional[str] = None
+    app_desc: Optional[ESPAppDescription] = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -70,6 +95,7 @@ class ESPImageInfo:
             "entry_point": hex(self.entry_point),
             "segment_count": self.segment_count,
             "idf_version_hint": self.idf_version_hint,
+            "app_desc": self.app_desc.to_dict() if self.app_desc else None,
             "segments": [s.to_dict() for s in self.segments],
         }
 
@@ -97,10 +123,12 @@ class NVSEntry:
 class FlashAnalysisReport:
     path: str
     file_size: int
-    partition_table_offset: int | None
+    partition_table_offset: Optional[int]
     partitions: list[PartitionEntry] = field(default_factory=list)
     app_images: list[tuple[str, ESPImageInfo]] = field(default_factory=list)
     nvs_entries: list[NVSEntry] = field(default_factory=list)
+    partition_table_md5: Optional[str] = None
+    partition_table_md5_valid: Optional[bool] = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -109,6 +137,8 @@ class FlashAnalysisReport:
             "partition_table_offset": (
                 hex(self.partition_table_offset) if self.partition_table_offset is not None else None
             ),
+            "partition_table_md5": self.partition_table_md5,
+            "partition_table_md5_valid": self.partition_table_md5_valid,
             "partitions": [p.to_dict() for p in self.partitions],
             "app_images": [
                 {"partition": name, "image": img.to_dict()} for name, img in self.app_images

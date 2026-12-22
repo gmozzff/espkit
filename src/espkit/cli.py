@@ -5,20 +5,21 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
-from typing import Sequence
+from typing import Optional, Sequence, Union
 
 from . import __version__
 from .formatter import format_json, format_markdown, format_terminal
+from .ghidra import render_ghidra_script
 from .image import ESPImageError, parse_esp_image
 from .models import ESPImageInfo, FlashAnalysisReport, NVSEntry
 from .nvs import dump_nvs_blobs, parse_nvs_partition
-from .partitions import extract_partitions, find_and_parse_partitions
+from .partitions import extract_partitions, find_and_parse_partitions, verify_partition_table_md5
 
 
 def analyze_flash_file(
-    path: str | Path,
+    path: Union[str, Path],
     *,
-    table_offset: int | None = None,
+    table_offset: Optional[int] = None,
 ) -> tuple[bytes, FlashAnalysisReport]:
     """Read and analyze an ESP32 flash dump or standalone app/NVS binary."""
     file_path = Path(path)
@@ -29,6 +30,9 @@ def analyze_flash_file(
 
     data = file_path.read_bytes()
     pt_offset, partitions = find_and_parse_partitions(data, table_offset=table_offset)
+    table_md5, table_md5_valid = (
+        verify_partition_table_md5(data, pt_offset) if pt_offset is not None else (None, None)
+    )
 
     app_images: list[tuple[str, ESPImageInfo]] = []
     nvs_entries: list[NVSEntry] = []
@@ -55,6 +59,7 @@ def analyze_flash_file(
                                 spi_mode=img.spi_mode,
                                 segments=img.segments,
                                 idf_version_hint=img.idf_version_hint,
+                                app_desc=img.app_desc,
                             ),
                         )
                     )
@@ -77,6 +82,8 @@ def analyze_flash_file(
         partitions=partitions,
         app_images=app_images,
         nvs_entries=nvs_entries,
+        partition_table_md5=table_md5,
+        partition_table_md5_valid=table_md5_valid,
     )
     return data, report
 
@@ -101,12 +108,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--markdown", action="store_true", help="Output Markdown report for CTF writeups.")
     parser.add_argument("--extract", type=str, default=None, help="Directory to extract carved partitions (.bin).")
     parser.add_argument("--dump-nvs", type=str, default=None, help="Directory to dump NVS blob entries (.bin).")
+    parser.add_argument(
+        "--ghidra-script",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help="Write a Ghidra Jython script that maps detected DROM/IROM/IRAM segments.",
+    )
     parser.add_argument("-o", "--output", type=str, default=None, help="Write report output to a file.")
     parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -127,6 +141,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.dump_nvs and report.nvs_entries:
         written_blobs = dump_nvs_blobs(report.nvs_entries, args.dump_nvs)
         print(f"[+] Dumped {len(written_blobs)} NVS blob(s) to {args.dump_nvs}", file=sys.stderr)
+
+    if args.ghidra_script:
+        try:
+            script_path = Path(args.ghidra_script)
+            script_path.write_text(render_ghidra_script(args.file, report), encoding="utf-8")
+        except OSError as exc:
+            print(f"Error writing Ghidra script '{args.ghidra_script}': {exc}", file=sys.stderr)
+            return 1
 
     if args.json:
         rendered = format_json(report)

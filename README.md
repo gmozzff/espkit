@@ -21,8 +21,9 @@
 ## 2. Features
 
 - **Partition Table Auto-Detection & Carving:** Locates ESP-IDF binary partition tables (`0x8000` or custom `--table-offset`), lists partitions (`nvs`, `phy_init`, `factory`, `ota_0`, etc.), and carves them cleanly to `.bin` files via `--extract`.
-- **ESP Image & Ghidra Memory Map Generator:** Parses `0xE9` image headers, identifies the target chip (`ESP32`, `ESP32-C3`, `ESP32-S3`, etc.) and architecture (`RISC-V` vs `Xtensa`), detects ESP-IDF version hints, and outputs ready-to-use **Ghidra Memory Map** block addresses, lengths, file offsets, and permissions (`drom`, `irom`, `dram`, `iram`).
-- **ESP32 NVS Parser & Blob Dumper:** Parses 4096-byte NVS pages, 2-bit entry bitmaps, namespaces, integers (`u8`–`i64`), strings, and single/multi-chunk blobs (`0x42`), with `--dump-nvs` to export all blobs to disk.
+- **Partition Table Integrity:** Verifies the ESP-IDF `0xEBEB` MD5 record and reports absent or invalid checksums.
+- **ESP Image & Ghidra Memory Map Generator:** Parses `0xE9` image headers, identifies the target chip and architecture, decodes `esp_app_desc_t`, and reports DROM/IROM/IRAM addresses, file offsets, and permissions. `--ghidra-script` emits a Jython script that creates initialized memory blocks from the input dump.
+- **ESP32 NVS Parser & Blob Dumper:** Parses 4096-byte NVS pages, 2-bit entry bitmaps, namespaces, integers (`u8`–`i64`), strings, legacy blobs, and versioned multi-page blobs using `BLOB_IDX` metadata. Deleted and incomplete entries are skipped.
 - **Multiple Output Formats:** Terminal tables, `--json` for scripting, and `--markdown` ready to paste directly into CTF firmware writeups.
 
 ## 3. Demo
@@ -33,25 +34,30 @@ $ espkit flash_dump.bin --extract ./parts --dump-nvs ./blobs
 [+] Dumped 1 NVS blob(s) to ./blobs
 === espkit :: flash_dump.bin (131,072 bytes) ===
   Partition Table : 0x8000
+  Partition MD5   : valid (3cf6d37f25d529ceb34b85835efb130a)
 
 [Partitions]
   Name           Type   Subtype    Offset     Size       Flags
-  nvs            data   nvs        0x9000     0x2000     -
+  nvs            data   nvs        0x9000     0x3000     -
   factory        app    factory    0x10000    0x10000    -
 
 [ESP Image: factory @ 0x10000]
   Chip / Arch : ESP32-C3 | RISC-V 32-bit little-endian (RV32IMC / Ghidra: RISCV:LE:32:default)
   Entry Point : 0x42000020 | Segments: 2
   ESP-IDF Hint: v5.3
+  App Project   : sensor-node (2.4.1)
+  App Build     : Dec 22 2026 12:34:56
+  App IDF       : ESP-IDF v5.3
+  ELF SHA-256   : 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
   Ghidra Memory Map:
     Block    Start Addr   Length     File Offset  Perms
-    drom_0   0x3c030020   0x40       0x20         R
-    irom_1   0x42000020   0x80       0x68         R + X
+    drom_0   0x3c030020   0x100      0x20         R
+    irom_1   0x42000020   0x40       0x128        R + X
 
 [NVS Entries (3)]
   vault.retries          (u32) = 3
   vault.mode             (str) = safe
-  vault.b0               (blob, 40B) = 000102030405060708090a0b0c0d0e0f1011121314151617...
+  vault.blob             (blob, 57B) = 000102030405060708090a0b0c0d0e0f1011121314151617...
 ```
 
 ## 4. Architecture
@@ -91,6 +97,7 @@ espkit [OPTIONS] <file>
 | `--table-offset HEX` | Explicit partition table offset (e.g. `0x8000`) |
 | `--extract DIR` | Carve all partitions to `<name>.bin` inside `DIR` |
 | `--dump-nvs DIR` | Dump all NVS blob entries to `<ns>_<key>.bin` inside `DIR` |
+| `--ghidra-script PATH` | Write a Ghidra Jython memory-map script for DROM/IROM/IRAM segments |
 | `--json` | Output structured JSON |
 | `--markdown` | Output Markdown tables for CTF writeups |
 | `-o, --output PATH` | Save report to file |
@@ -109,6 +116,14 @@ Generate a Markdown writeup section with the Ghidra Memory Map table:
 ```bash
 espkit dump.bin --markdown -o firmware_triage.md
 ```
+
+Write a Ghidra script for the detected app image segments:
+
+```bash
+espkit dump.bin --ghidra-script map_firmware.py
+```
+
+Run `map_firmware.py` from Ghidra's Script Manager. It reads the source dump path embedded by `espkit` and creates initialized memory blocks at the detected load addresses.
 
 Inspect a standalone `nvs.bin` or `app.bin` directly:
 
@@ -129,9 +144,9 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 
 ## 10. Roadmap
 
-- [ ] Verify ESP-IDF partition table MD5 checksum entry (`0xEB 0xEB`).
-- [ ] Export ready-to-run Ghidra Python memory-mapping script (`--ghidra-script`).
-- [ ] Parse ESP-IDF `esp_app_desc_t` struct (project name, compile date/time, SHA-256).
+- [ ] Add optional checksum validation for NVS entries and page headers.
+- [ ] Add sample firmware fixtures with redistribution-compatible licenses.
+- [ ] Add parser performance benchmarks for multi-megabyte flash dumps.
 
 ## 11. Contributing
 

@@ -2,6 +2,7 @@
 
 from .image import ESPImageError, parse_esp_image
 from .models import (
+    ESPAppDescription,
     ESPImageInfo,
     FlashAnalysisReport,
     NVSEntry,
@@ -13,6 +14,7 @@ from .partitions import find_and_parse_partitions
 
 __all__ = [
     "ESPImageError",
+    "ESPAppDescription",
     "ESPImageInfo",
     "FlashAnalysisReport",
     "NVSEntry",
@@ -24,4 +26,4 @@ __all__ = [
     "__version__",
 ]
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
