@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import re
 import struct
+from typing import Optional
 
-from .models import ESPImageInfo, SegmentInfo
+from .models import ESPAppDescription, ESPImageInfo, SegmentInfo
 
 ESP_IMAGE_MAGIC = 0xE9
 IMAGE_HEADER_SIZE = 24  # 8-byte common header + 16-byte extended header
 SEGMENT_HEADER_SIZE = 8
+APP_DESC_SIZE = 256
+APP_DESC_MAGIC = 0xABCD5432
 
 CHIP_MODELS: dict[int, tuple[str, str]] = {
     0x0000: ("ESP32", "Xtensa LX6 (32-bit little-endian)"),
@@ -42,6 +45,36 @@ def _classify_segment_region(load_addr: int) -> tuple[str, str]:
     if 0x50000000 <= load_addr < 0x50004000:
         return "rtc_mem", "R + W + X"
     return "seg", "R + W"
+
+
+def _decode_fixed_string(raw: bytes) -> str:
+    return raw.split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip()
+
+
+def _parse_app_description(data: bytes, base_offset: int, segments: list[SegmentInfo]) -> Optional[ESPAppDescription]:
+    """Read the 256-byte esp_app_desc_t at the start of the first DROM segment."""
+    for segment in segments:
+        if segment.region_guess != "drom" or segment.size < APP_DESC_SIZE:
+            continue
+        start = base_offset + segment.file_offset
+        if start < 0 or start + APP_DESC_SIZE > len(data):
+            continue
+        raw = data[start : start + APP_DESC_SIZE]
+        (magic,) = struct.unpack_from("<I", raw, 0)
+        if magic != APP_DESC_MAGIC:
+            continue
+        (secure_version,) = struct.unpack_from("<I", raw, 4)
+        return ESPAppDescription(
+            magic=magic,
+            secure_version=secure_version,
+            version=_decode_fixed_string(raw[16:48]),
+            project_name=_decode_fixed_string(raw[48:80]),
+            compile_time=_decode_fixed_string(raw[80:96]),
+            compile_date=_decode_fixed_string(raw[96:112]),
+            idf_version=_decode_fixed_string(raw[112:144]),
+            elf_sha256=raw[144:176].hex(),
+        )
+    return None
 
 
 def parse_esp_image(data: bytes, base_offset: int = 0) -> ESPImageInfo:
@@ -87,6 +120,7 @@ def parse_esp_image(data: bytes, base_offset: int = 0) -> ESPImageInfo:
     probe = data[base_offset : min(len(data), base_offset + 4096)]
     ver_match = IDF_VER_RE.search(probe)
     idf_version = ver_match.group().decode("ascii", errors="ignore") if ver_match else None
+    app_desc = _parse_app_description(data, base_offset, segments)
 
     return ESPImageInfo(
         base_offset=base_offset,
@@ -98,4 +132,5 @@ def parse_esp_image(data: bytes, base_offset: int = 0) -> ESPImageInfo:
         spi_mode=spi_mode,
         segments=segments,
         idf_version_hint=idf_version,
+        app_desc=app_desc,
     )

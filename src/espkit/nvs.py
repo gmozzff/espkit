@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import struct
 from pathlib import Path
+from typing import Optional, Union
 
 from .models import NVSEntry
 
@@ -39,82 +40,117 @@ PRIMITIVE_FORMATS: dict[int, tuple[str, str]] = {
 }
 
 
+def _entry_payload(entries: bytes, entry_index: int, span: int, data_size: int) -> Optional[bytes]:
+    """Read a variable-length value without crossing its declared entry span."""
+    capacity = max(0, min(span - 1, NVS_MAX_ENTRIES - entry_index - 1)) * NVS_ENTRY_SIZE
+    if data_size > capacity:
+        return None
+    start = (entry_index + 1) * NVS_ENTRY_SIZE
+    end = start + data_size
+    return entries[start:end] if end <= len(entries) else None
+
+
 def parse_nvs_partition(data: bytes) -> list[NVSEntry]:
-    """Parse an ESP32 NVS partition image into typed NVSEntry records."""
+    """Parse full NVS pages, honoring bitmap state, entry spans, and blob indexes."""
     namespaces: dict[int, str] = {}
     raw_records: list[tuple[int, str, str, object, bytes]] = []
-    blob_chunks: dict[tuple[int, str], dict[int, bytes]] = {}
+    blob_indexes: dict[tuple[int, str], list[tuple[int, int, int]]] = {}
+    blob_chunks: dict[tuple[int, str, int], dict[int, bytes]] = {}
 
-    num_pages = len(data) // NVS_PAGE_SIZE
-    for p in range(num_pages):
-        page = data[p * NVS_PAGE_SIZE : (p + 1) * NVS_PAGE_SIZE]
+    for page_offset in range(0, len(data) - NVS_PAGE_SIZE + 1, NVS_PAGE_SIZE):
+        page = data[page_offset : page_offset + NVS_PAGE_SIZE]
         (page_state,) = struct.unpack_from("<I", page, 0)
         if page_state == PAGE_EMPTY:
             continue
 
         bitmap = page[32:64]
         entries_buf = page[64:]
-        i = 0
-        while i < NVS_MAX_ENTRIES:
-            state = (bitmap[i // 4] >> ((i % 4) * 2)) & 0x03
-            if state != 0x02:  # 0b10 = WRITTEN
-                i += 1
+        index = 0
+        while index < NVS_MAX_ENTRIES:
+            state = (bitmap[index // 4] >> ((index % 4) * 2)) & 0x03
+            if state != 0x02:  # 0b10 is WRITTEN; erased/deleted entries are ignored.
+                index += 1
                 continue
 
-            entry = entries_buf[i * NVS_ENTRY_SIZE : (i + 1) * NVS_ENTRY_SIZE]
-            ns_idx = entry[0]
-            dtype = entry[1]
-            span = entry[2] if entry[2] > 0 else 1
-            chunk_idx = entry[3]
+            entry = entries_buf[index * NVS_ENTRY_SIZE : (index + 1) * NVS_ENTRY_SIZE]
+            ns_idx, dtype, stored_span, chunk_idx = entry[:4]
+            span = stored_span or 1
+            if span > NVS_MAX_ENTRIES - index:
+                index += 1
+                continue
             key = entry[8:24].split(b"\x00", 1)[0].decode("utf-8", errors="replace")
 
             if ns_idx == 0 and dtype == NVS_TYPE_U8:
-                # Namespace definition entry
-                ns_id = entry[24]
-                namespaces[ns_id] = key
+                namespaces[entry[24]] = key
             elif dtype in PRIMITIVE_FORMATS:
                 type_name, fmt = PRIMITIVE_FORMATS[dtype]
-                (val,) = struct.unpack_from(fmt, entry, 24)
-                raw_records.append((ns_idx, key, type_name, val, b""))
+                (value,) = struct.unpack_from(fmt, entry, 24)
+                raw_records.append((ns_idx, key, type_name, value, b""))
             elif dtype == NVS_TYPE_STR:
-                (dlen,) = struct.unpack_from("<H", entry, 24)
-                payload_start = (i + 1) * NVS_ENTRY_SIZE
-                payload = entries_buf[payload_start : min(len(entries_buf), payload_start + dlen)]
-                text = payload.rstrip(b"\x00").decode("utf-8", errors="replace")
-                raw_records.append((ns_idx, key, "str", text, payload.rstrip(b"\x00")))
-            elif dtype in (NVS_TYPE_BLOB_LEGACY, NVS_TYPE_BLOB_DATA):
-                (dlen,) = struct.unpack_from("<H", entry, 24)
-                payload_start = (i + 1) * NVS_ENTRY_SIZE
-                payload = entries_buf[payload_start : min(len(entries_buf), payload_start + dlen)]
-                if dtype == NVS_TYPE_BLOB_DATA:
-                    blob_chunks.setdefault((ns_idx, key), {})[chunk_idx] = payload
-                else:
+                (data_size,) = struct.unpack_from("<H", entry, 24)
+                payload = _entry_payload(entries_buf, index, span, data_size)
+                if payload is not None:
+                    raw_records.append(
+                        (ns_idx, key, "str", payload.rstrip(b"\x00").decode("utf-8", errors="replace"), payload.rstrip(b"\x00"))
+                    )
+            elif dtype == NVS_TYPE_BLOB_LEGACY:
+                (data_size,) = struct.unpack_from("<H", entry, 24)
+                payload = _entry_payload(entries_buf, index, span, data_size)
+                if payload is not None:
                     raw_records.append((ns_idx, key, "blob", payload.hex(), payload))
+            elif dtype == NVS_TYPE_BLOB_DATA:
+                (data_size,) = struct.unpack_from("<H", entry, 24)
+                payload = _entry_payload(entries_buf, index, span, data_size)
+                if payload is not None and chunk_idx != 0xFF:
+                    version = chunk_idx & 0x80
+                    ordinal = chunk_idx & 0x7F
+                    key_id = (ns_idx, key, version)
+                    blob_chunks.setdefault(key_id, {})[ordinal] = payload
+            elif dtype == NVS_TYPE_BLOB_IDX:
+                total_size = struct.unpack_from("<I", entry, 24)[0]
+                chunk_count = entry[28]
+                version = entry[29] & 0x80
+                if chunk_count <= 0x80:
+                    blob_indexes.setdefault((ns_idx, key), []).append((total_size, chunk_count, version))
 
-            i += span
+            index += span
 
     results: list[NVSEntry] = []
-    for ns_idx, key, type_name, val, raw in raw_records:
-        ns_name = namespaces.get(ns_idx, f"ns_{ns_idx}")
-        results.append(NVSEntry(namespace=ns_name, key=key, value_type=type_name, value=val, raw_bytes=raw))
+    for ns_idx, key, type_name, value, raw in raw_records:
+        namespace = namespaces.get(ns_idx, f"ns_{ns_idx}")
+        results.append(NVSEntry(namespace=namespace, key=key, value_type=type_name, value=value, raw_bytes=raw))
 
-    for (ns_idx, key), chunks in blob_chunks.items():
-        ns_name = namespaces.get(ns_idx, f"ns_{ns_idx}")
-        merged = b"".join(chunks[idx] for idx in sorted(chunks))
-        results.append(
-            NVSEntry(
-                namespace=ns_name,
-                key=key,
-                value_type="blob",
-                value=merged.hex(),
-                raw_bytes=merged,
-            )
-        )
+    emitted_blob_keys: set[tuple[int, str]] = set()
+    for (ns_idx, key), candidates in blob_indexes.items():
+        for total_size, chunk_count, version in reversed(candidates):
+            chunks = blob_chunks.get((ns_idx, key, version), {})
+            if chunk_count and not all(ordinal in chunks for ordinal in range(chunk_count)):
+                continue
+            merged = b"".join(chunks[ordinal] for ordinal in range(chunk_count))
+            if total_size > len(merged):
+                continue
+            merged = merged[:total_size]
+            namespace = namespaces.get(ns_idx, f"ns_{ns_idx}")
+            results.append(NVSEntry(namespace=namespace, key=key, value_type="blob", value=merged.hex(), raw_bytes=merged))
+            emitted_blob_keys.add((ns_idx, key))
+            break
+
+    # Older images may contain BLOB_DATA without a BLOB_IDX. Preserve contiguous,
+    # zero-based chunks only; gaps and version fragments are treated as incomplete.
+    for (ns_idx, key, _version), chunks in blob_chunks.items():
+        if (ns_idx, key) in emitted_blob_keys or not chunks:
+            continue
+        if sorted(chunks) != list(range(max(chunks) + 1)):
+            continue
+        merged = b"".join(chunks[index] for index in range(len(chunks)))
+        namespace = namespaces.get(ns_idx, f"ns_{ns_idx}")
+        results.append(NVSEntry(namespace=namespace, key=key, value_type="blob", value=merged.hex(), raw_bytes=merged))
+        emitted_blob_keys.add((ns_idx, key))
 
     return results
 
 
-def dump_nvs_blobs(entries: list[NVSEntry], out_dir: str | Path) -> list[Path]:
+def dump_nvs_blobs(entries: list[NVSEntry], out_dir: Union[str, Path]) -> list[Path]:
     """Write all NVS blob entries to `<namespace>_<key>.bin` files."""
     dest = Path(out_dir)
     dest.mkdir(parents=True, exist_ok=True)

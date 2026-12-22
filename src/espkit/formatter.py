@@ -15,6 +15,11 @@ def format_terminal(report: FlashAnalysisReport) -> str:
         lines.append(f"  Partition Table : {hex(report.partition_table_offset)}")
     else:
         lines.append("  Partition Table : Not found (standalone image or custom offset)")
+    if report.partition_table_md5 is None:
+        lines.append("  Partition MD5   : Not present")
+    else:
+        status = "valid" if report.partition_table_md5_valid else "INVALID"
+        lines.append(f"  Partition MD5   : {status} ({report.partition_table_md5})")
 
     if report.partitions:
         lines.append("")
@@ -33,6 +38,11 @@ def format_terminal(report: FlashAnalysisReport) -> str:
         lines.append(f"  Entry Point : {hex(img.entry_point)} | Segments: {img.segment_count}")
         if img.idf_version_hint:
             lines.append(f"  ESP-IDF Hint: {img.idf_version_hint}")
+        if img.app_desc:
+            lines.append(f"  App Project   : {img.app_desc.project_name} ({img.app_desc.version})")
+            lines.append(f"  App Build     : {img.app_desc.compile_date} {img.app_desc.compile_time}")
+            lines.append(f"  App IDF       : {img.app_desc.idf_version}")
+            lines.append(f"  ELF SHA-256   : {img.app_desc.elf_sha256}")
         if img.segments:
             lines.append("  Ghidra Memory Map:")
             lines.append(f"    {'Block':<8} {'Start Addr':<12} {'Length':<10} {'File Offset':<12} {'Perms'}")
@@ -62,6 +72,11 @@ def format_markdown(report: FlashAnalysisReport) -> str:
         f"- **File Size:** {report.file_size:,} bytes",
         f"- **Partition Table Offset:** `{hex(report.partition_table_offset) if report.partition_table_offset is not None else 'Not found'}`",
     ]
+    if report.partition_table_md5 is None:
+        lines.append("- **Partition Table MD5:** Not present")
+    else:
+        status = "valid" if report.partition_table_md5_valid else "invalid"
+        lines.append(f"- **Partition Table MD5:** `{status}` (`{report.partition_table_md5}`)")
 
     if report.partitions:
         lines.extend(
@@ -86,6 +101,19 @@ def format_markdown(report: FlashAnalysisReport) -> str:
                 "",
                 f"- **Architecture:** {img.arch_hint}",
                 f"- **Entry Point:** `{hex(img.entry_point)}`",
+            ]
+        )
+        if img.app_desc:
+            lines.extend(
+                [
+                    f"- **Project:** `{img.app_desc.project_name}` (`{img.app_desc.version}`)",
+                    f"- **Build:** `{img.app_desc.compile_date} {img.app_desc.compile_time}`",
+                    f"- **ESP-IDF:** `{img.app_desc.idf_version}`",
+                    f"- **ELF SHA-256:** `{img.app_desc.elf_sha256}`",
+                ]
+            )
+        lines.extend(
+            [
                 "",
                 "| Block | Start Address | Length | File Offset | Permissions |",
                 "| :--- | :--- | :--- | :--- | :--- |",

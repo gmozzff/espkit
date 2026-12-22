@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import struct
 from pathlib import Path
+from typing import Optional, Union
 
 from .models import PartitionEntry
 
 PARTITION_MAGIC = b"\xaa\x50"
+PARTITION_MD5_MAGIC = b"\xeb\xeb"
 ENTRY_SIZE = 32
 DEFAULT_TABLE_OFFSETS = (0x8000, 0x9000, 0xA000, 0x10000)
 
@@ -83,8 +86,8 @@ def parse_partition_table_at(data: bytes, table_offset: int) -> list[PartitionEn
 
 def find_and_parse_partitions(
     data: bytes,
-    table_offset: int | None = None,
-) -> tuple[int | None, list[PartitionEntry]]:
+    table_offset: Optional[int] = None,
+) -> tuple[Optional[int], list[PartitionEntry]]:
     """Locate and parse an ESP-IDF partition table in a flash dump."""
     if table_offset is not None:
         parts = parse_partition_table_at(data, table_offset)
@@ -99,11 +102,39 @@ def find_and_parse_partitions(
     return None, []
 
 
+def verify_partition_table_md5(data: bytes, table_offset: int) -> tuple[Optional[str], Optional[bool]]:
+    """Return the stored MD5 and its validity, or (None, None) when absent.
+
+    ESP-IDF stores a 0xEBEB marker record after normal entries. Its first 16
+    bytes are the marker and reserved 0xFF bytes; its last 16 bytes contain
+    the MD5 of the preceding raw 32-byte partition records.
+    """
+    if table_offset < 0 or table_offset + ENTRY_SIZE > len(data):
+        return None, None
+
+    records = bytearray()
+    for index in range(96):
+        start = table_offset + index * ENTRY_SIZE
+        end = start + ENTRY_SIZE
+        if end > len(data):
+            return None, None
+        record = data[start:end]
+        if record[:2] == PARTITION_MD5_MAGIC:
+            expected = record[16:32]
+            actual = hashlib.md5(records, usedforsecurity=False).digest()
+            marker_valid = record[2:16] == b"\xff" * 14
+            return expected.hex(), marker_valid and actual == expected
+        if record[:2] != PARTITION_MAGIC:
+            return None, None
+        records.extend(record)
+    return None, None
+
+
 def extract_partitions(
     data: bytes,
     partitions: list[PartitionEntry],
-    out_dir: str | Path,
-    names: list[str] | None = None,
+    out_dir: Union[str, Path],
+    names: Optional[list[str]] = None,
 ) -> list[Path]:
     """Carve selected (or all) partitions from raw flash bytes into `.bin` files."""
     dest = Path(out_dir)
